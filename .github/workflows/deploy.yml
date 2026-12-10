@@ -14,8 +14,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      - name: Instalar Wrangler
+        run: npm install --no-audit --no-fund wrangler@4
+
       - name: Deploy Worker
-        run: npx --yes wrangler@4 deploy --config wrangler.json
+        run: |
+          find . -maxdepth 3 -not -path './node_modules*'
+          CONFIG=$(find . -maxdepth 3 \( -iname "wrangler.json*" -o -iname "wrangler.toml" \) | head -n 1)
+          echo "Config encontrado: $CONFIG"
+          npx wrangler deploy --config "$CONFIG"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
