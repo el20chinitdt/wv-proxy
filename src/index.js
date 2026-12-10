@@ -1,5 +1,7 @@
 const SKIP_REQ_HEADERS = new Set([
   "host",
+  "origin",
+  "referer",
   "connection",
   "keep-alive",
   "content-length",
@@ -24,20 +26,22 @@ const SKIP_RES_HEADERS = new Set([
   "access-control-max-age",
 ]);
 
-// Todos los encabezados típicos de activación de licencias Widevine / DRM
 const TYPICAL_LICENSE_HEADERS = [
   "Accept",
   "Accept-Language",
   "Authorization",
   "Cache-Control",
+  "Conax-Custom-Data",
+  "Conax-Widevine-Custom-Data",
   "Content-Type",
   "Cookie",
-  "CustomData",
+  "customData",
   "dt-custom-data",
   "nv-authorizations",
   "Origin",
   "pallycon-customdata-v2",
   "Pragma",
+  "PreAuthorization",
   "Range",
   "Referer",
   "Token",
@@ -59,7 +63,6 @@ const TYPICAL_LICENSE_HEADERS = [
 ];
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
-const LOCAL_URL_RE = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/i;
 
 function mergeAllowHeaders(reqHeadersRaw) {
   const seen = new Set();
@@ -112,7 +115,7 @@ function getCorsHeaders(request, upstreamHeaders = null) {
       (h) => !SKIP_RES_HEADERS.has(h.toLowerCase())
     );
     cors["Access-Control-Expose-Headers"] =
-      exposed.length > 0 ? exposed.join(", ") : "*";
+      exposed.length > 0 ? `${exposed.join(", ")}, X-Proxy-Method, X-Upstream-Status` : "*";
   } else {
     cors["Access-Control-Expose-Headers"] = "*";
   }
@@ -152,7 +155,6 @@ export default {
   async fetch(request) {
     const reqUrl = new URL(request.url);
 
-    // 1. Preflight CORS con todos los encabezados típicos de licencia + los que pida el cliente
     if (request.method === "OPTIONS") {
       return new Response(null, {
         status: 204,
@@ -160,7 +162,6 @@ export default {
       });
     }
 
-    // 2. Estado en "/"
     if (
       (request.method === "GET" || request.method === "HEAD") &&
       reqUrl.pathname === "/" &&
@@ -188,7 +189,6 @@ export default {
       });
     }
 
-    // 3. Extraer URL destino después de "/"
     const targetUrl = extractTargetUrl(request, reqUrl);
     if (!targetUrl) {
       return new Response("Falta URL válida después de / (ej: /https://...)", {
@@ -197,7 +197,6 @@ export default {
       });
     }
 
-    // 4. Copiar TODOS los encabezados que manda el reproductor hacia el servidor de licencias
     const upstreamHeaders = new Headers();
     for (const [k, v] of request.headers.entries()) {
       const lower = k.toLowerCase();
@@ -209,30 +208,25 @@ export default {
       ) {
         continue;
       }
-      if ((lower === "origin" || lower === "referer") && LOCAL_URL_RE.test(v)) {
-        continue;
-      }
       upstreamHeaders.append(k, v);
     }
 
-    // Encabezados estándar de respaldo por si el cliente no los envió
     if (!upstreamHeaders.has("Accept")) {
       upstreamHeaders.set("Accept", "*/*");
     }
     if (!upstreamHeaders.has("Accept-Language")) {
-      upstreamHeaders.set("Accept-Language", "es-ES,es;q=0.9,en;q=0.8");
+      upstreamHeaders.set("Accept-Language", "es-AR,es;q=0.9,en;q=0.8");
     }
     if (!upstreamHeaders.has("User-Agent")) {
       upstreamHeaders.set(
         "User-Agent",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
       );
     }
     if (request.method === "POST" && !upstreamHeaders.has("Content-Type")) {
       upstreamHeaders.set("Content-Type", "application/octet-stream");
     }
 
-    // 5. Leer cuerpo binario si viene en el POST
     let body;
     if (request.method === "POST") {
       const rawBody = await request.arrayBuffer();
@@ -241,7 +235,6 @@ export default {
       }
     }
 
-    // 6. Enviar al servidor de licencias y devolver cuerpo + TODOS los encabezados de respuesta
     try {
       let currentUrl = targetUrl.toString();
       let upstream;
@@ -281,6 +274,8 @@ export default {
         resHeaders.set(k, v);
       }
       resHeaders.set("Cache-Control", "no-store");
+      resHeaders.set("X-Proxy-Method", request.method);
+      resHeaders.set("X-Upstream-Status", String(upstream.status));
 
       return new Response(resBody, {
         status: upstream.status,
